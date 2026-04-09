@@ -1,0 +1,405 @@
+import crypto from "node:crypto";
+import type { Request, Response } from "express";
+import jwt from "jsonwebtoken";
+import { env } from "@/config/env";
+import { HttpError } from "@/core/http";
+import logger from "@/core/logger";
+import { runTransaction } from "@/infra/db/transactions";
+import cache, { redis } from "@/infra/services/cache/index";
+import CryptoTools from "@/lib/crypto-tools";
+import AuthRepo from "@/modules/auth/auth.repo";
+import OAuthService from "@/modules/auth/oauth/oauth.service";
+import OtpService from "@/modules/auth/otp/otp.service";
+import TokenService from "@/modules/auth/tokens/token.service";
+import type { User } from "@/shared/types/User";
+import { invalidateUserCache } from "./auth.cache-keys";
+import CookieService from "./cookies/cookie.service";
+
+class AuthService {
+	static redeemTempToken = async (tempToken: string) => {
+		logger.info("auth.temp_token.redeem_attempt", {
+			source: "oauth",
+		});
+
+		const stored = await cache.get<{ accessToken: string; refreshToken: string }>(tempToken);
+
+		if (!stored) {
+			logger.warn("auth.temp_token.invalid", { source: "oauth" });
+			return null;
+		}
+
+		await cache.del(tempToken);
+
+		logger.info("auth.temp_token.redeemed", { source: "oauth" });
+
+		return stored;
+	};
+
+	static getPendingUser = async (
+		signupId: string,
+		options?: { bypassL1?: boolean },
+	) => {
+		const stored = await cache.get<User & { verified: boolean }>(`pending:${signupId}`, options);
+
+		if (!stored) {
+			throw HttpError.forbidden("Invalid or expired signup session");
+		}
+
+		return stored;
+	};
+
+	static initializeRegistration = async (
+		email: string,
+		username: string,
+		res: Response,
+	) => {
+		logger.info("auth.initialize.started", { username });
+
+		const existingUser = await AuthRepo.CachedRead.findByEmail(email);
+
+		if (existingUser) {
+			logger.warn("auth.initialize.conflict", {
+				email,
+				username,
+				reason: "email_exists",
+			});
+			throw HttpError.badRequest("User with this email already exists", {
+				code: "USER_ALREADY_EXISTS",
+				meta: { source: "authService.initializeRegistration" },
+			});
+		}
+
+		const usernameTaken = await AuthRepo.CachedRead.findByUsername(username);
+		if (usernameTaken) {
+			logger.warn("auth.initialize.conflict", {
+				email,
+				username,
+				reason: "username_taken",
+			});
+			throw HttpError.badRequest("Username is already taken", {
+				code: "USERNAME_TAKEN",
+				meta: { source: "authService.initializeRegistration" },
+			});
+		}
+
+		const encryptedEmail = CryptoTools.email.encrypt(email.toLowerCase());
+		const user = { email: encryptedEmail, username };
+		const signupId = crypto.randomUUID();
+
+		const cacheSuccess = await cache.set(`pending:${signupId}`, user, 900);
+		if (!cacheSuccess) {
+			logger.error("auth.initialize.cache_failed", {
+				email,
+			});
+			throw HttpError.internal("Failed to set user in cache", {
+				code: "CACHE_ERROR",
+				meta: { source: "authService.initializeRegistration" },
+			});
+		}
+
+		res.cookie("pending_signup", signupId, {
+			httpOnly: true,
+			secure: true,
+			sameSite: "none",
+			maxAge: 900 * 1000,
+			path: "/",
+			// domain: env.COOKIE_DOMAIN, // uncomment if needed
+		});
+
+		return { success: true };
+	};
+
+	static verifyUserOtp = async (signupId: string, otp: string) => {
+		const stored = await AuthService.getPendingUser(signupId);
+
+		const attemptsKey = `otp_attempts:${signupId}`;
+
+		const attempts = ((await cache.get(attemptsKey)) as number) || 0;
+
+		if (attempts >= 5) {
+			await cache.del(`otp:${signupId}`);
+			await cache.del(`pending:${signupId}`);
+			throw HttpError.forbidden("Too many OTP attempts. Try later.");
+		}
+
+		const isOTPValid = await AuthService.verifyOtp(signupId, otp);
+
+		if (!isOTPValid) {
+			const newAttempts = attempts + 1;
+
+			await cache.set(attemptsKey, newAttempts, 900);
+
+			logger.warn("Invalid OTP", {
+				source: "verify_user_otp",
+				attempts: newAttempts,
+			});
+
+			if (newAttempts >= 5) {
+				throw HttpError.forbidden("Too many OTP attempts. Try later.");
+			}
+
+			throw HttpError.forbidden("Invalid OTP");
+		}
+
+		await cache.del(attemptsKey);
+		await cache.del(`otp:${signupId}`);
+
+		await redis.setKeepTtl(`pending:${signupId}`, {
+			...stored,
+			verified: true,
+		});
+
+		return { verified: true };
+	};
+
+	static finishRegistration = async (
+		req: Request,
+		res: Response,
+		password: string,
+	) => {
+		logger.info("auth.registration.started");
+
+		const signupId = req.cookies.pending_signup;
+		const stored = await this.getPendingUser(signupId, { bypassL1: true });
+		const { email, verified, username } = stored;
+
+		if (!verified) {
+			throw HttpError.forbidden("User not verified");
+		}
+
+		const decryptedEmail = CryptoTools.email.decrypt(email);
+		const encryptedPassword = await CryptoTools.password.hash(password);
+
+		const existingUser = await AuthRepo.CachedRead.findByEmail(decryptedEmail);
+
+		if (existingUser) {
+			logger.warn("auth.register.conflict", {
+				email: decryptedEmail,
+				username,
+				reason: "email_exists",
+			});
+			throw HttpError.badRequest("User with this email already exists", {
+				code: "USER_ALREADY_EXISTS",
+				meta: { source: "authService.finishRegistration" },
+			});
+		}
+
+		const { createdUser, accessToken, refreshToken } = await runTransaction(
+			async (tx) => {
+				const createdUser = await AuthRepo.Write.create(
+					{
+						email: decryptedEmail,
+						password: encryptedPassword,
+						username,
+						authType: "manual",
+						roles: ["user"],
+					},
+					tx,
+				);
+
+				if (!createdUser) {
+					logger.error("auth.register.user_creation_failed", {
+						email: decryptedEmail,
+					});
+					throw HttpError.internal("Failed to create user", {
+						code: "USER_CREATION_FAILED",
+						meta: { source: "authService.finishRegistration" },
+					});
+				}
+
+				const { accessToken, refreshToken } =
+					await TokenService.generateAndPersistTokens(
+						createdUser.id,
+						createdUser.username,
+						req,
+						tx,
+					);
+
+				if (!accessToken || !refreshToken) {
+					logger.error("auth.register.token_generation_failed", {
+						email: decryptedEmail,
+					});
+					throw HttpError.internal(
+						"Failed to generate access and refresh token",
+						{
+							code: "TOKEN_GENERATION_ERROR",
+							meta: { source: "authService.finishRegistration" },
+						},
+					);
+				}
+
+				await cache.del(`pending:${signupId}`);
+				await cache.del(`otp:${signupId}`);
+
+				return { createdUser, accessToken, refreshToken };
+			},
+		);
+
+		res.clearCookie("pending_signup", {
+			httpOnly: true,
+			secure: true,
+			sameSite: "none",
+			path: "/",
+			// domain: env.COOKIE_DOMAIN, // uncomment if needed
+		});
+
+		logger.info("auth.registration.completed", {
+			user_id: createdUser.id,
+		});
+
+		await invalidateUserCache({
+			id: createdUser.id,
+			email: createdUser.email,
+			username: createdUser.username,
+		});
+
+		return { createdUser, accessToken, refreshToken };
+	};
+
+	static authenticateUser = async (
+		email: string,
+		password: string,
+		req: Request,
+	) => {
+		const user = await AuthRepo.CachedRead.findByEmail(email);
+
+		if (!user) {
+			logger.warn("auth.login.failed", {
+				email,
+				reason: "user_not_found",
+			});
+			throw HttpError.notFound("User doesn't exists", {
+				code: "USER_NOT_FOUND",
+				meta: { source: "authService.authenticateUser" },
+			});
+		}
+		if (!user.password) {
+			logger.warn("auth.login.failed", {
+				email,
+				reason: "password_missing",
+			});
+			throw HttpError.badRequest("Password not set", {
+				code: "PASSWORD_NOT_SET",
+				meta: { source: "authService.authenticateUser" },
+			});
+		}
+
+		const passwordValid = await CryptoTools.password.compare(
+			password,
+			user.password,
+		);
+		if (!passwordValid) {
+			logger.warn("auth.login.failed", {
+				email,
+				reason: "password_invalid",
+			});
+			throw HttpError.badRequest("Invalid password", {
+				code: "INVALID_PASSWORD",
+				meta: { source: "authService.authenticateUser" },
+			});
+		}
+
+		const { accessToken, refreshToken } =
+			await TokenService.generateAndPersistTokens(user.id, user.username, req);
+
+		if (Math.random() < 0.05)
+			logger.info("auth.login.success", { user_id: user.id });
+
+		return { user, accessToken, refreshToken };
+	};
+
+	static logoutUser = async (userId: string) => {
+		const user = await AuthRepo.Read.findById(userId);
+		if (!user) {
+			logger.warn("auth.logout.user_missing", { user_id: userId });
+			throw HttpError.notFound("User doesn't exists", {
+				code: "USER_NOT_FOUND",
+				meta: { source: "authService.authenticateUser" },
+			});
+		}
+
+		logger.info("auth.logout", {
+			user_id: user.id,
+		});
+
+		await AuthRepo.Write.updateRefreshToken(user.id, "");
+
+		await invalidateUserCache({ id: user.id });
+	};
+
+	static refreshSession = async (
+		incomingRefreshToken: string,
+		req: Request,
+	) => {
+		if (!incomingRefreshToken) {
+			logger.warn("auth.refresh.failed", {
+				reason: "missing_token",
+			});
+
+			throw HttpError.unauthorized("Unauthorized request", {
+				code: "AUTH_TOKEN_MISSING",
+				meta: { source: "authService.refreshSession" },
+			});
+		}
+
+		const decodedToken = jwt.verify(
+			incomingRefreshToken,
+			env.REFRESH_TOKEN_SECRET,
+		);
+		if (!decodedToken || typeof decodedToken === "string") {
+			logger.warn("auth.refresh.failed", {
+				reason: "invalid_jwt",
+			});
+			throw HttpError.unauthorized("Invalid Access Token", {
+				code: "AUTH_TOKEN_INVALID",
+				meta: { source: "authService.refreshSession" },
+			});
+		}
+
+		const user = await AuthRepo.Read.findById(decodedToken.id);
+
+		if (!user || !user.refreshToken) {
+			logger.warn("auth.refresh.failed", {
+				reason: "refresh_token_missing",
+			});
+			throw HttpError.unauthorized("Invalid Refresh Token", {
+				code: "AUTH_TOKEN_INVALID",
+				meta: { source: "authService.refreshSession" },
+			});
+		}
+
+		if (!user.refreshToken.includes(incomingRefreshToken)) {
+			logger.warn("auth.refresh.failed", {
+				reason: "token_mismatch",
+			});
+			throw HttpError.unauthorized(
+				"Refresh token is invalid or not recognized",
+				{
+					code: "AUTH_TOKEN_INVALID",
+					meta: { source: "authService.refreshSession" },
+				},
+			);
+		}
+
+		const { accessToken, refreshToken } =
+			await TokenService.generateAndPersistTokens(user.id, user.username, req);
+
+		if (Math.random() < 0.05) {
+			logger.info("auth.refresh.success", { user_id: user.id });
+		}
+
+		return { accessToken, refreshToken };
+	};
+
+	static setAuthCookies = CookieService.setAuthCookies;
+	static clearAuthCookies = CookieService.clearAuthCookies;
+
+	static sendOtp = OtpService.sendOtp;
+	static verifyOtp = OtpService.verifyOtp;
+
+	static handleGoogleOAuth = OAuthService.handleGoogleOAuth;
+	static createUserFromOAuth = OAuthService.createUserFromOAuth;
+}
+
+export default AuthService;
+  

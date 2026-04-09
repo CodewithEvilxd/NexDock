@@ -1,0 +1,70 @@
+{
+  "name": "nexdock",
+  "version": "2.1.33",
+  "bin": {
+    "nexdock": "bin/cli.js"
+  },
+  "scripts": {
+    "build": "tsup && node -e \"require('node:fs').cpSync('src/templates','dist/templates',{ recursive: true })\"",
+    "test": "tsx src/index.ts --mode test",
+    "test:cli": "node bin/cli.js --mode test:bin",
+    "test:build": "npm run build && npm run test:cli",
+    "prepare": "husky",
+    "lint-format": "biome check --write",
+    "lint": "biome check"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/codewithevilxd/nexdock.git"
+  },
+  "homepage": "https://nishantdev.space",
+  "main": "./bin/cli.js",
+  "keywords": [
+    "nexdock",
+    "create express app",
+    "express",
+    "nodejs",
+    "cli",
+    "typescript",
+    "javascript",
+    "scaffold",
+    "template",
+    "boilerplate",
+    "init"
+  ],
+  "files": [
+    "dist",
+    "bin"
+  ],
+  "author": "Nishant Gaurav <codewithevilxd@gmail.com>",
+  "license": "MIT",
+  "type": "module",
+  "description": "A simple and interactive CLI tool to quickly set up an Express.js project with best practices",
+  "devDependencies": {
+    "@biomejs/biome": "2.2.5",
+    "@commitlint/cli": "^20.1.0",
+    "@commitlint/config-conventional": "^20.0.0",
+    "@types/fs-extra": "^11.0.4",
+    "@types/js-yaml": "^4.0.9",
+    "@types/minimist": "^1.2.5",
+    "@types/node": "^24.10.4",
+    "husky": "^9.1.7",
+    "tsx": "^4.20.6",
+    "typescript": "^5.9.3",
+    "tsup": "^8.5.1"
+  },
+  "dependencies": {
+    "@clack/prompts": "^0.11.0",
+    "consola": "^3.4.2",
+    "execa": "^9.6.0",
+    "fs-extra": "^11.3.2",
+    "gradient-string": "^3.0.0",
+    "handlebars": "^4.7.8",
+    "js-yaml": "^4.1.0",
+    "jsonc-parser": "^3.3.1",
+    "minimist": "^1.2.8",
+    "picocolors": "^1.1.1",
+    "tinyglobby": "^0.2.15",
+    "zod": "^4.1.12"
+  }
+}

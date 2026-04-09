@@ -1,0 +1,17 @@
+import { Router } from "express";
+import UserController from "@/modules/user/user.controller";
+import { ensureRatelimit, pipelines } from "@/core/middlewares";
+
+const router = Router();
+
+// Public routes
+router.post("/auth/finalize", UserController.redeemTempToken);
+
+// Protected routes
+router.use(ensureRatelimit.auth)
+router.use(pipelines.requireAuthenticatedUser);
+router.get("/me", UserController.getUserData);
+router.get("/id/:userId", UserController.getUserById);
+router.get("/search/:query", UserController.searchUsers);
+
+export default router;

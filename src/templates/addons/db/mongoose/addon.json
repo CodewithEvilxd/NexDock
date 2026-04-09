@@ -1,0 +1,7 @@
+{
+	"name": "mongodb",
+	"label": "mongodb + Mongoose ORM",
+	"description": "Mongodb setup",
+	"destination": ".",
+	"dependencies": ["mongoose"]
+}

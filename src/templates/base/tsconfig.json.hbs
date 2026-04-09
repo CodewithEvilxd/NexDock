@@ -1,0 +1,32 @@
+{
+	"compilerOptions": {
+		"target": "ES2024",
+		"lib": [
+			"ES2024"
+		],
+		"module": "ESNext",
+		"moduleResolution": "Node",
+		"outDir": "dist",
+		"rootDir": "./",
+		"baseUrl": "./src",
+		"paths": {
+			"@/*": [
+				"*"
+			]
+		},
+		{{#if smtp.enable}}
+    "jsx": "react-jsx",
+		{{/if}}
+		"esModuleInterop": true,
+		"resolveJsonModule": true,
+		"declaration": false,
+		"skipLibCheck": true,
+		"experimentalDecorators": true,
+		"emitDecoratorMetadata": true
+	},
+	"include": [
+		"src/**/*",
+		"docs/**/*",
+		"scripts/**/*"
+	]
+}

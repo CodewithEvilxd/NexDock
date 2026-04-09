@@ -1,0 +1,43 @@
+import UserService from "./user.service";
+import AuthService from "@/modules/auth/auth.service";
+import type { Request, Response } from "express";
+import { toPublicUser } from "./user.dto";
+import * as userSchemas from "@/modules/user/user.schema";
+import { HttpError, HttpResponse } from "@/core/http";
+import { Controller } from "@/core/http/controller";
+
+@Controller()
+class UserController {
+  static async getUserById(req: Request) {
+    const { userId } = userSchemas.UserIdSchema.parse(req.params);
+    const singleUserId = Array.isArray(userId) ? userId[0] : userId
+    const user = await UserService.getUserByIdService(singleUserId);
+    return HttpResponse.ok("User fetched successfully", toPublicUser(user));
+  }
+
+  static async searchUsers(req: Request) {
+    const { query } = userSchemas.UserSearchQuerySchema.parse(req.params);
+    const singleQuery = Array.isArray(query) ? query[0] : query
+    const users = await UserService.searchUsersService(singleQuery);
+    return HttpResponse.ok("Users fetched successfully", users);
+  }
+
+  static async redeemTempToken(req: Request, res: Response) {
+    const { tempToken } = userSchemas.TempTokenSchema.parse(req.body);
+
+    const tokens = await AuthService.redeemTempToken(tempToken);
+    if (!tokens)
+      throw HttpError.badRequest("Invalid or expired token", { code: "INVALID_TEMP_TOKEN", meta: { source: "AuthService.redeemTempToken" } });
+
+    const { accessToken, refreshToken } = tokens;
+
+    AuthService.setAuthCookies(res, accessToken, refreshToken);
+    return HttpResponse.ok("Token handled successfully");
+  }
+
+  static async getUserData(req: Request) {
+    return HttpResponse.ok("User fetched successfully!", req.user);
+  }
+}
+
+export default UserController;

@@ -1,0 +1,8 @@
+{
+	"name": "gmail",
+	"label": "Gmail",
+	"description": "Gmail mail setup",
+	"destination": "src",
+	"dependencies": ["nodemailer"],
+	"devDependencies": ["@types/nodemailer"]
+}

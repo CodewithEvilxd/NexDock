@@ -1,0 +1,51 @@
+interface BaseDetails {
+  username: string;
+  projectName: string;
+}
+
+interface OTPDetails extends BaseDetails {
+  otp?: string;
+}
+
+interface WelcomeDetails extends BaseDetails {
+  email: string;
+  ipAddress?: string;
+  device?: string;
+  location?: string;
+  createdAt: Date;
+}
+
+interface FeedbackReceivedDetails {
+  projectName: string;
+}
+
+interface FeedbackSentDetails {
+  title: string;
+  description: string;
+  sendBy: string;
+  projectName: string;
+}
+
+interface NewDeviceLoginDetails {
+  username: string;
+  email: string;
+  device: string;
+  location?: string;
+  ipAddress?: string;
+  projectName: string;
+  existingSessionId?: string;
+  allSessions: Array<{
+    id: string;
+    device?: string;
+    ipAddress?: string;
+    createdAt: Date;
+  }>;
+}
+
+export type MailPayloadMap = {
+  OTP: OTPDetails;
+  WELCOME: WelcomeDetails;
+  "FEEDBACK-RECEIVED": FeedbackReceivedDetails;
+  "FEEDBACK-SENT": FeedbackSentDetails;
+  "NEW-DEVICE-LOGIN": NewDeviceLoginDetails;
+};

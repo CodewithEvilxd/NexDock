@@ -1,0 +1,7 @@
+{
+	"name": "node",
+	"label": "Node",
+	"description": "Node + esbuild setup",
+	"destination": ".",
+	"dependencies": ["esbuild", "tsx"]
+}

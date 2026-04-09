@@ -1,0 +1,10 @@
+import { User } from "@/shared/types/User";
+
+declare global {
+  namespace Express {
+    interface Request {
+      id?: uuid;
+      {{#if auth.enable}}user?: Omit<User, "password">;{{/if}}
+    }
+  }
+}

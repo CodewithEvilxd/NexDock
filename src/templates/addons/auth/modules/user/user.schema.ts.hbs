@@ -1,0 +1,15 @@
+import { z } from "zod";
+import { defineSchema } from "@/lib/define-zod-schema";
+
+export const TempTokenSchema = defineSchema("TempTokenSchema", {
+  tempToken: z.string("Temp token is required"),
+});
+
+export const UserIdSchema = defineSchema("UserIdSchema", {
+  userId: z.uuid("User ID is required"),
+});
+
+export const UserSearchQuerySchema = defineSchema("UserSearchQuerySchema", {
+  query: z.string("Query is required"),
+})
+

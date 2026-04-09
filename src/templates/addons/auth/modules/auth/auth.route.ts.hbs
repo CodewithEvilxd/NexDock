@@ -1,0 +1,22 @@
+import { Router } from "express";
+import AuthController from "@/modules/auth/auth.controller";
+import { pipelines } from "@/core/middlewares";
+
+const router = Router();
+
+// Public routes
+router.post("/login", AuthController.loginUser);
+router.post("/refresh", AuthController.refreshAccessToken);
+router.post("/otp/send", AuthController.sendOtp);
+router.post("/otp/verify", AuthController.verifyOtp);
+router.get("/google/callback", AuthController.googleCallback);
+router.post("/oauth", AuthController.handleUserOAuth);
+router.post("/register", AuthController.registerUser);
+router.post("/initialize", AuthController.initializeUser);
+router.post("/verify-user-otp", AuthController.verifyUserOtp);
+
+// Protected routes
+router.use(pipelines.requireAuthenticatedUser);
+router.post("/logout", AuthController.logoutUser);
+
+export default router;
